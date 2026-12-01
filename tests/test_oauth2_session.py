@@ -524,6 +524,60 @@ class OAuth2SessionTest(TestCase):
                 sess.fetch_token(url)
             self.assertTrue(sess.authorized)
 
+    @mock.patch("time.time", new=lambda: fake_time)
+    def test_custom_grant_type(self):
+        from urllib.parse import parse_qs
+
+        url = "https://example.com/token"
+        captured = []
+
+        def fake_send(r, **kwargs):
+            captured.append(parse_qs(r.body))
+            resp = mock.MagicMock()
+            resp.text = json.dumps(self.token)
+            return resp
+
+        sess = OAuth2Session()
+        sess.send = fake_send
+        sess.refresh_token(
+            url,
+            refresh_token="rt",
+            grant_type="refresh_token",
+            client_id=self.client_id,
+            client_secret=self.client_secret,
+        )
+        sess.refresh_token(
+            url,
+            refresh_token="rt",
+            grant_type="custom_refresh_grant",
+        )
+
+        backend_sess = OAuth2Session(client=BackendApplicationClient(self.client_id))
+        backend_sess.send = fake_send
+        backend_sess.fetch_token(
+            url,
+            client_secret=self.client_secret,
+            grant_type="custom_token_grant",
+        )
+
+        default_sess = OAuth2Session(self.client_id)
+        default_sess.send = fake_send
+        default_sess.fetch_token(
+            url,
+            client_secret=self.client_secret,
+            grant_type="urn:ietf:params:oauth:grant-type:device_code",
+            device_code="dev123",
+        )
+
+        self.assertEqual(captured[0]["grant_type"], ["refresh_token"])
+        self.assertEqual(captured[1]["grant_type"], ["custom_refresh_grant"])
+        self.assertEqual(captured[2]["grant_type"], ["custom_token_grant"])
+        self.assertEqual(
+            captured[3]["grant_type"],
+            ["urn:ietf:params:oauth:grant-type:device_code"],
+        )
+        self.assertEqual(captured[3]["device_code"], ["dev123"])
+
 
 class OAuth2SessionNetrcTest(OAuth2SessionTest):
     """Ensure that there is no magic auth handling.

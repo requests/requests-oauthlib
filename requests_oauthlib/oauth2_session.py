@@ -1,12 +1,30 @@
 import logging
 
-from oauthlib.common import generate_token, urldecode
+from oauthlib.common import generate_token, urldecode, urlencode
 from oauthlib.oauth2 import WebApplicationClient, InsecureTransportError
 from oauthlib.oauth2 import LegacyApplicationClient
 from oauthlib.oauth2 import TokenExpiredError, is_secure_transport
 import requests
 
 log = logging.getLogger(__name__)
+
+
+def _override_grant_type(body, grant_type):
+    """Replace grant_type in an encoded request body when explicitly given."""
+    if not grant_type:
+        return body
+    params = []
+    replaced = False
+    for key, value in urldecode(body):
+        if key == "grant_type":
+            if not replaced:
+                params.append(("grant_type", grant_type))
+                replaced = True
+        else:
+            params.append((key, value))
+    if not replaced:
+        params.insert(0, ("grant_type", grant_type))
+    return urlencode(params)
 
 
 class TokenUpdated(Warning):
@@ -267,12 +285,18 @@ class OAuth2Session(requests.Session):
         if not is_secure_transport(token_url):
             raise InsecureTransportError()
 
+        grant_type = kwargs.pop("grant_type", None)
+
         if not code and authorization_response:
             self._client.parse_request_uri_response(
                 authorization_response, state=self._state
             )
             code = self._client.code
-        elif not code and isinstance(self._client, WebApplicationClient):
+        elif (
+            not code
+            and isinstance(self._client, WebApplicationClient)
+            and grant_type in (None, "authorization_code")
+        ):
             code = self._client.code
             if not code:
                 raise ValueError(
@@ -356,6 +380,7 @@ class OAuth2Session(requests.Session):
             include_client_id=include_client_id,
             **kwargs
         )
+        body = _override_grant_type(body, grant_type)
 
         headers = headers or {
             "Accept": "application/json",
@@ -458,9 +483,11 @@ class OAuth2Session(requests.Session):
             "Adding auto refresh key word arguments %s.", self.auto_refresh_kwargs
         )
         kwargs.update(self.auto_refresh_kwargs)
+        grant_type = kwargs.pop("grant_type", None)
         body = self._client.prepare_refresh_body(
             body=body, refresh_token=refresh_token, scope=self.scope, **kwargs
         )
+        body = _override_grant_type(body, grant_type)
         log.debug("Prepared refresh token request body %s", body)
 
         if headers is None:
