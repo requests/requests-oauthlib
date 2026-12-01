@@ -1,12 +1,59 @@
+import inspect
 import logging
 
-from oauthlib.common import generate_token, urldecode
+from oauthlib.common import (
+    add_params_to_qs,
+    add_params_to_uri,
+    generate_token,
+    urldecode,
+)
 from oauthlib.oauth2 import WebApplicationClient, InsecureTransportError
 from oauthlib.oauth2 import LegacyApplicationClient
 from oauthlib.oauth2 import TokenExpiredError, is_secure_transport
 import requests
 
 log = logging.getLogger(__name__)
+
+
+def _pop_sequence_kwargs(kwargs, prepare_fn):
+    """Extract sequence kwargs not handled explicitly by prepare_fn."""
+    excluded = {
+        "scope",
+        *(
+            param.name
+            for param in inspect.signature(prepare_fn).parameters.values()
+            if param.kind
+            not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+        ),
+    }
+    multi_params = []
+    for key in list(kwargs):
+        if key not in excluded and isinstance(kwargs[key], (list, tuple)):
+            for value in kwargs.pop(key):
+                multi_params.append((key, value))
+    return multi_params
+
+
+def _expand_sequence_kwargs(body, kwargs, prepare_fn):
+    """Expand sequence kwargs into repeated query params in body."""
+    multi_params = _pop_sequence_kwargs(kwargs, prepare_fn)
+    if multi_params:
+        body = add_params_to_qs(body or "", multi_params)
+    return body
+
+
+def _urldecode_to_dict(body):
+    """Decode a URL-encoded body into a dict, preserving repeated keys as lists."""
+    params = {}
+    for key, value in urldecode(body):
+        if key in params:
+            if isinstance(params[key], list):
+                params[key].append(value)
+            else:
+                params[key] = [params[key], value]
+        else:
+            params[key] = value
+    return params
 
 
 class TokenUpdated(Warning):
@@ -188,6 +235,9 @@ class OAuth2Session(requests.Session):
                 code_verifier=self._code_verifier,
                 code_challenge_method=self._pkce
             )
+        multi_params = _pop_sequence_kwargs(kwargs, self._client.prepare_request_uri)
+        if multi_params:
+            url = add_params_to_uri(url, multi_params)
         return (
             self._client.prepare_request_uri(
                 url,
@@ -349,6 +399,9 @@ class OAuth2Session(requests.Session):
             if client_secret is not None:
                 kwargs["client_secret"] = client_secret
 
+        body = _expand_sequence_kwargs(
+            body, kwargs, self._client.prepare_request_body
+        )
         body = self._client.prepare_request_body(
             code=code,
             body=body,
@@ -364,11 +417,11 @@ class OAuth2Session(requests.Session):
         self.token = {}
         request_kwargs = {}
         if method.upper() == "POST":
-            request_kwargs["params" if force_querystring else "data"] = dict(
-                urldecode(body)
+            request_kwargs["params" if force_querystring else "data"] = (
+                _urldecode_to_dict(body)
             )
         elif method.upper() == "GET":
-            request_kwargs["params"] = dict(urldecode(body))
+            request_kwargs["params"] = _urldecode_to_dict(body)
         else:
             raise ValueError("The method kwarg must be POST or GET.")
 
@@ -458,6 +511,9 @@ class OAuth2Session(requests.Session):
             "Adding auto refresh key word arguments %s.", self.auto_refresh_kwargs
         )
         kwargs.update(self.auto_refresh_kwargs)
+        body = _expand_sequence_kwargs(
+            body, kwargs, self._client.prepare_refresh_body
+        )
         body = self._client.prepare_refresh_body(
             body=body, refresh_token=refresh_token, scope=self.scope, **kwargs
         )
@@ -475,7 +531,7 @@ class OAuth2Session(requests.Session):
 
         r = self.post(
             token_url,
-            data=dict(urldecode(body)),
+            data=_urldecode_to_dict(body),
             auth=auth,
             timeout=timeout,
             headers=headers,
