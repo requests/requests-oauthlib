@@ -524,6 +524,69 @@ class OAuth2SessionTest(TestCase):
                 sess.fetch_token(url)
             self.assertTrue(sess.authorized)
 
+    @mock.patch("time.time", new=lambda: fake_time)
+    def test_fetch_token_multiple_resource_params(self):
+        from urllib.parse import parse_qs, urlparse
+        from oauthlib.oauth2 import ServiceApplicationClient
+        from requests_oauthlib.oauth2_session import _pop_sequence_kwargs
+
+        url = "https://example.com/token"
+        resources = [
+            "https://resourceserver1.example.com",
+            "https://resourceserver2.example.com",
+        ]
+        captured = []
+
+        def fake_send(r, **kwargs):
+            captured.append((r.url, r.body))
+            resp = mock.MagicMock()
+            resp.text = json.dumps(self.token)
+            return resp
+
+        web_sess = OAuth2Session(client=WebApplicationClient(self.client_id))
+        auth_url, _ = web_sess.authorization_url(
+            "https://example.com/authorize", resource=resources
+        )
+        self.assertEqual(parse_qs(urlparse(auth_url).query)["resource"], resources)
+
+        svc_kwargs = {"audience": ["aud1", "aud2"], "resource": resources}
+        svc_multi = _pop_sequence_kwargs(
+            svc_kwargs, ServiceApplicationClient(self.client_id).prepare_request_body
+        )
+        self.assertEqual(svc_kwargs, {"audience": ["aud1", "aud2"]})
+        self.assertEqual(svc_multi, [("resource", r) for r in resources])
+
+        client = BackendApplicationClient(self.client_id)
+        sess = OAuth2Session(client=client)
+        sess.send = fake_send
+
+        sess.fetch_token(
+            url,
+            client_secret=self.client_secret,
+            resource=resources,
+            scope=["read", "write"],
+        )
+        sess.fetch_token(
+            url,
+            client_secret=self.client_secret,
+            body="resource={}&resource={}".format(*resources),
+            scope=["read", "write"],
+        )
+        sess.fetch_token(
+            url,
+            client_secret=self.client_secret,
+            resource=resources,
+            force_querystring=True,
+        )
+        sess.refresh_token(url, refresh_token="rt", resource=resources)
+
+        self.assertEqual(parse_qs(captured[0][1])["resource"], resources)
+        self.assertEqual(parse_qs(captured[1][1])["resource"], resources)
+        self.assertEqual(
+            parse_qs(urlparse(captured[2][0]).query)["resource"], resources
+        )
+        self.assertEqual(parse_qs(captured[3][1])["resource"], resources)
+
 
 class OAuth2SessionNetrcTest(OAuth2SessionTest):
     """Ensure that there is no magic auth handling.
