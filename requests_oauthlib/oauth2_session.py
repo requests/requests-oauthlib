@@ -544,8 +544,11 @@ class OAuth2Session(requests.Session):
                             client_id,
                         )
                         auth = requests.auth.HTTPBasicAuth(client_id, client_secret)
+                    # JSON belongs to the protected resource, not the token endpoint.
+                    refresh_kwargs = kwargs.copy()
+                    refresh_kwargs.pop("json", None)
                     token = self.refresh_token(
-                        self.auto_refresh_url, auth=auth, **kwargs
+                        self.auto_refresh_url, auth=auth, **refresh_kwargs
                     )
                     if self.token_updater:
                         log.debug(
